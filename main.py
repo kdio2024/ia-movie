@@ -1,11 +1,11 @@
-# ...existing code...
 from backend.movie_player import MoviePlayer
 from backend.voice_assistant import VoiceAssistant
 from backend.subtitle_manager import SubtitleManager
 import threading
+import queue
 import time
 import traceback
-import queue
+import pyttsx3
 
 # Rutas de recursos
 movie_path = "resources/movie.mp4"
@@ -14,47 +14,54 @@ srt_path = "resources/movie.srt"
 # Inicializar player, subtítulos y asistente
 player = MoviePlayer(movie_path)
 subs = SubtitleManager(srt_path)
-voice = VoiceAssistant(pause_threshold=5)
+voice = VoiceAssistant(model_path="models/vosk-model-small-en-us-0.15", device=15)  # Cambio aquí
 voice.active = False  # inicio inactivo
 
 # Cola y evento para TTS
 tts_queue = queue.Queue()
 tts_speaking = threading.Event()
 
-def tts_worker():
-    """Worker dedicado para pyttsx3: inicializa engine aquí y procesa la cola."""
-    import pyttsx3
-    engine = pyttsx3.init()
+def speak_text(text):
+    """Función que crea un nuevo engine para cada frase"""
     try:
+        engine = pyttsx3.init()
         engine.setProperty('rate', 170)
-    except Exception:
-        pass
-    while True:
-        text = tts_queue.get()
-        if text is None:
-            tts_queue.task_done()
-            break
-        try:
-            tts_speaking.set()
-            engine.say(text)
-            engine.runAndWait()
-        except Exception:
-            pass
-        finally:
-            tts_speaking.clear()
-            tts_queue.task_done()
+        engine.setProperty('volume', 0.9)
+        engine.say(text)
+        engine.runAndWait()
+        engine.stop()
+    except Exception as e:
+        print(f"Error TTS: {e}")
 
-# lanzar hilo TTS (daemon para que no bloquee cierre)
+def tts_worker():
+    """Worker que procesa la cola de texto usando engines fresh"""
+    while True:
+        try:
+            text = tts_queue.get()
+            if text is None:  # señal de terminar
+                break
+            
+            tts_speaking.set()
+            try:
+                speak_text(text)
+            finally:
+                tts_speaking.clear()
+                tts_queue.task_done()
+        except Exception as e:
+            print(f"Error en worker TTS: {e}")
+            time.sleep(0.1)
+
+# Iniciar worker TTS
 tts_thread = threading.Thread(target=tts_worker, daemon=True)
 tts_thread.start()
 
-# función callback para recibir transcripción, mostrarla en consola y encolar TTS
 def on_transcription(text):
+    """Callback que recibe la transcripción y la encola para TTS"""
     try:
         print("Transcripción:", text)
-        tts_queue.put(text)
-    except Exception:
-        traceback.print_exc()
+        tts_queue.put(text)  # Encolar para que el worker lo hable
+    except Exception as e:
+        print(f"Error al encolar texto: {e}")
 
 # Mostrar subtítulos mientras está en modo listening (usa el tiempo en ms al pausar)
 def subtitle_thread(pause_time_ms):
@@ -102,9 +109,16 @@ try:
 
         print("Película pausada. Modo listening activo...")
 
-        # activar asistente y levantar hilos (listen_forever debe aceptar on_result)
+        # activar asistente y levantar hilos con nuevos parámetros
         voice.active = True
-        t_voice = threading.Thread(target=voice.listen_forever, kwargs={'on_result': on_transcription})
+        t_voice = threading.Thread(
+            target=voice.listen_forever,
+            kwargs={
+                'on_result': on_transcription,
+                'speaking_event': tts_speaking,
+                'blocksize': 4000
+            }
+        )
         t_subs = threading.Thread(target=subtitle_thread, args=(pause_time_ms,))
         t_voice.start()
         t_subs.start()
@@ -129,14 +143,7 @@ try:
                     pass
                 voice = VoiceAssistant(pause_threshold=5)
 
-        # pequeño retardo para liberar recursos de audio antes de poder volver a abrir el mic
-        time.sleep(0.3)
-
-        # se reanuda la película en el codigo principal
-        try:
-            player.play()
-            print("Película reanudada.")
-        except Exception:
+        # pequeño retardo para liberar recursos de audio antes
             traceback.print_exc()
 
 except KeyboardInterrupt:
@@ -145,10 +152,8 @@ except KeyboardInterrupt:
 # limpieza final
 try:
     voice.active = False
-    # detener worker de TTS
-    tts_queue.put(None)
+    tts_queue.put(None)  # Señal para terminar el worker
     tts_thread.join(timeout=3)
     player.stop()
 except Exception:
     traceback.print_exc()
-# ...existing code...

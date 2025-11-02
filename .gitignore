@@ -1,5 +1,6 @@
 venv/
 resources/
+models/
 extras/
 __pycache__/
 *.pyc
