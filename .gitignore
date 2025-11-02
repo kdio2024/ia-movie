@@ -1,1 +1,5 @@
-diagrama.png
+venv/
+resources/
+extras/
+__pycache__/
+*.pyc

@@ -1,0 +1,5 @@
+python-vlc
+pysrt
+speechrecognition
+pyttsx3
+PyQt6
